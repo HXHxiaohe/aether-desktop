@@ -94,6 +94,7 @@ public sealed class DockSettings
     public int Opacity { get; set; } = 30;
     public bool Blur { get; set; } = true;
     public bool Magnify { get; set; } = true;
+    public bool Reflection { get; set; } = true;
     public bool ShowRunning { get; set; } = true;
     public bool ShowLabels { get; set; } = true;
     public DockHideMode HideMode { get; set; } = DockHideMode.Smart;

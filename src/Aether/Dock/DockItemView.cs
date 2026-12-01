@@ -19,6 +19,8 @@ public sealed class DockItemView : Grid
     public Action? Click;
     public Action? MiddleClick;
     public Func<ContextMenu?>? Menu;
+    /// <summary>The icon's open windows (for the hover preview); null for buttons without windows.</summary>
+    public Func<System.Collections.Generic.List<Aether.Shell.TaskWindow>>? Windows;
 
     public DockItemView(double size, ImageSource? icon, string? glyph = null)
     {
@@ -59,6 +61,8 @@ public sealed class DockItemView : Grid
         visual.RenderTransform = _scale;
         Children.Add(visual);
 
+        if (Aether.Core.SettingsStore.Current.Dock.Reflection) AddReflection(visual, icon, size);
+
         _dot = new Rectangle
         {
             Width = 4, Height = 4, RadiusX = 2, RadiusY = 2,
@@ -67,6 +71,39 @@ public sealed class DockItemView : Grid
         };
         _dot.SetResourceReference(Shape.FillProperty, "AccentBrush");
         Children.Add(_dot);
+    }
+
+    // ---- reflection: a flipped, fading copy under the icon; grows downward with the magnify ----
+    private ScaleTransform? _reflScale;
+
+    private void AddReflection(FrameworkElement visual, ImageSource? icon, double size)
+    {
+        double gap = 2, show = Math.Round(size * 0.34);
+        FrameworkElement copy = icon is not null
+            ? new Image { Source = icon, Width = size, Height = size }
+            : new Rectangle { Width = size, Height = size, Fill = new VisualBrush(visual) { Stretch = Stretch.Fill } };
+        if (copy is Image img) RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        copy.IsHitTestVisible = false;
+        // A Canvas doesn't clip: the copy is taller than the room under the icon, and a Grid
+        // would cut it before the flip (leaving only its faded-out half).
+        var holder = new Canvas
+        {
+            Width = size, Height = 0, IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 5 + size + gap, 0, 0),
+        };
+        holder.Children.Add(copy);
+        // flip around its own middle, then scale from its top edge (= the icon's bottom edge)
+        _reflScale = new ScaleTransform(1, 1, size / 2, -gap);
+        copy.RenderTransform = new TransformGroup { Children = { new ScaleTransform(1, -1, size / 2, size / 2), _reflScale } };
+        var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        // the copy is flipped, so "top" of the mask is the far end of the reflection
+        fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 0));
+        fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1 - show / size));
+        fade.GradientStops.Add(new GradientStop(Color.FromArgb(0x60, 0, 0, 0), 1));
+        copy.OpacityMask = fade;
+        Children.Insert(Children.IndexOf(visual), holder); // behind the icon (it never overlaps anyway)
+        Height += Math.Round(show * 0.45);
     }
 
     public bool Magnify { get; set; } = true;
@@ -87,13 +124,17 @@ public sealed class DockItemView : Grid
         var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         _scale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
         _scale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+        _reflScale?.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+        _reflScale?.BeginAnimation(ScaleTransform.ScaleYProperty, a);
     }
 
     protected override void OnMouseEnter(MouseEventArgs e)
     {
         base.OnMouseEnter(e);
         if (Magnify) AnimateScale(1.16, 140);
-        DockWindow.ShowLabel(this, Label);
+        if (Windows is not null) PreviewHost.Hover(this, Windows);
+        else if (PreviewHost.IsOpen) PreviewHost.Close();
+        if (!PreviewHost.ShowsFor(this)) DockWindow.ShowLabel(this, Label);
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
@@ -101,6 +142,7 @@ public sealed class DockItemView : Grid
         base.OnMouseLeave(e);
         AnimateScale(1.0, 180);
         DockWindow.HideLabel(this);
+        PreviewHost.Leave(this);
     }
 
     // ---- drag to reorder (pinned items only) ----
@@ -118,6 +160,7 @@ public sealed class DockItemView : Grid
     {
         base.OnMouseLeftButtonDown(e);
         AnimateScale(0.9, 80);
+        PreviewHost.Close();
         if (DragMove is not null) { _downAt = new Point(PointerX(e), 0); CaptureMouse(); }
         e.Handled = true;
     }
@@ -176,6 +219,7 @@ public sealed class DockItemView : Grid
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonUp(e);
+        PreviewHost.Close();
         var menu = Menu?.Invoke();
         if (menu is not null)
         {

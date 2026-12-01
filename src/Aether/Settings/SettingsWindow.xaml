@@ -565,6 +565,10 @@
                                 <CheckBox x:Name="DockMagnify" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="OnDockOption" />
                             </Grid>
                             <Grid Margin="0,0,0,12">
+                                <TextBlock Style="{StaticResource RowLabel}" Text="图标倒影" />
+                                <CheckBox x:Name="DockReflection" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="OnDockOption" />
+                            </Grid>
+                            <Grid Margin="0,0,0,12">
                                 <TextBlock Style="{StaticResource RowLabel}" Text="显示名称提示" />
                                 <CheckBox x:Name="DockLabels" Style="{StaticResource Switch}" HorizontalAlignment="Right" Click="OnDockOption" />
                             </Grid>

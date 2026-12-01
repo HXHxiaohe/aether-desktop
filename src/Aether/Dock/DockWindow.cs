@@ -166,6 +166,7 @@ public sealed class DockWindow : Window
 
     public void Rebuild()
     { Aether.Core.Diag.Hit("Dock.Rebuild");
+        PreviewHost.Close();
         _row.Children.Clear();
         _pinViews.Clear();
         _runViews.Clear();
@@ -186,6 +187,7 @@ public sealed class DockWindow : Window
             v.Click = () => ClickPinned(a);
             v.MiddleClick = () => AppCatalog.Launch(a);
             v.Menu = () => PinnedMenu(a);
+            v.Windows = () => WindowsFor(a);
             v.DragMove = dx => ReorderPreview(v, dx);
             v.DragEnd = dx => ReorderCommit(a, v, dx);
             _pinViews[app] = v;
@@ -401,6 +403,7 @@ public sealed class DockWindow : Window
                 var key = g.Key;
                 view.Click = () => ClickGroup(key);
                 view.Menu = () => RunningMenu(key);
+                view.Windows = () => TaskWindows.Windows.Where(w => w.Key == key).ToList();
                 _runViews[key] = view;
                 _runPanel.Children.Add(view);
             }
@@ -617,7 +620,7 @@ public sealed class DockWindow : Window
         bool atEdge = cy >= ScreenH - 3;
         double sTop = ShownTop;
         bool overDock = cx >= Left - 10 && cx <= Left + ActualWidth + 10 && cy >= sTop - 30 && cy <= ScreenH;
-        bool busy = _menuOpen || DrawerHost.IsOpen || _dropHot || _pinOrder.Any(v => v.IsDragging);
+        bool busy = _menuOpen || DrawerHost.IsOpen || _dropHot || _pinOrder.Any(v => v.IsDragging) || PreviewHost.IsOpen;
         bool hover = (_shown && overDock) || (atEdge && cx >= Left - 60 && cx <= Left + ActualWidth + 60) || busy;
 
         bool want = D.HideMode switch
@@ -664,6 +667,7 @@ public sealed class DockWindow : Window
     private void Slide(bool show)
     { Aether.Core.Diag.Hit("Dock.Slide");
         _shown = show;
+        if (!show) PreviewHost.Close();
         // Reveal with a spring: overshoot a little above its spot, then settle back.
         IEasingFunction ease = show
             ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 }

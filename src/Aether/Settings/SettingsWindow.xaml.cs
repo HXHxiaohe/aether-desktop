@@ -365,6 +365,7 @@ public partial class SettingsWindow : Window
         DrawerBlur.IsChecked = d.DrawerBlur;
         DockBlur.IsChecked = d.Blur;
         DockMagnify.IsChecked = d.Magnify;
+        DockReflection.IsChecked = d.Reflection;
         DockLabels.IsChecked = d.ShowLabels;
         DockRunning.IsChecked = d.ShowRunning;
         UpdateDockHints();
@@ -394,6 +395,7 @@ public partial class SettingsWindow : Window
         d.ShowSystemButtons = DockSystemButtons.IsChecked == true;
         d.DrawerBlur = DrawerBlur.IsChecked == true;
         d.Magnify = DockMagnify.IsChecked == true;
+        d.Reflection = DockReflection.IsChecked == true;
         d.ShowLabels = DockLabels.IsChecked == true;
         d.ShowRunning = DockRunning.IsChecked == true;
         SettingsStore.Touch();
