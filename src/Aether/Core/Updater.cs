@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -23,7 +24,15 @@ public static class Updater
 
     public static bool Configured => Repo.Contains('/');
 
-    public sealed record Release(Version Version, string Tag, string Notes, string ZipUrl, long Size);
+    /// <param name="Sha256">Lower-case hex from GitHub's asset digest; null on old releases.</param>
+    public sealed record Release(Version Version, string Tag, string Notes, string ZipUrl, long Size, string? Sha256);
+
+    /// <summary>
+    /// GitHub download accelerators reachable from mainland China, tried in order when the direct
+    /// download is too slow. Only used when the release has a SHA-256 digest: whatever a mirror
+    /// returns is checked against GitHub's own hash before it is installed.
+    /// </summary>
+    private static readonly string[] Mirrors = { "https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/" };
 
     public static Release? Available { get; private set; }
     public static string Status { get; private set; } = "";
@@ -81,8 +90,10 @@ public static class Updater
             var asset = r.GetProperty("assets").EnumerateArray()
                 .FirstOrDefault(a => (a.GetProperty("name").GetString() ?? "").EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
             if (asset.ValueKind == JsonValueKind.Undefined) { Set("最新版本没有安装包"); return; }
+            string? sha = asset.TryGetProperty("digest", out var dg) && dg.GetString() is { } d && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                ? d[7..].ToLowerInvariant() : null;
             var rel = new Release(v, tag, r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
-                asset.GetProperty("browser_download_url").GetString() ?? "", asset.GetProperty("size").GetInt64());
+                asset.GetProperty("browser_download_url").GetString() ?? "", asset.GetProperty("size").GetInt64(), sha);
             if (v > Current)
             {
                 Available = rel;
@@ -111,14 +122,33 @@ public static class Updater
             Directory.CreateDirectory(work);
             var zip = Path.Combine(work, "update.zip");
             Set($"正在下载 {rel.Version}…");
-            for (int attempt = 1; ; attempt++)
+            // Sources: GitHub itself, then (only with a hash to check against) the mirrors.
+            // A source that is clearly too slow is abandoned early for the next one; the last
+            // source gets a retry and all the time it needs.
+            var sources = new List<(string Url, string Name)> { (rel.ZipUrl, "GitHub") };
+            if (rel.Sha256 is not null) sources.AddRange(Mirrors.Select((m, i) => (m + rel.ZipUrl, $"国内线路 {i + 1}")));
+            for (int s = 0; ; s++)
             {
-                try { await DownloadAsync(rel, zip, attempt); break; }
-                catch (Exception ex) when (attempt < 3 && ex is HttpRequestException or IOException or OperationCanceledException)
+                var (url, name) = sources[Math.Min(s, sources.Count - 1)];
+                bool last = s >= sources.Count - 1;
+                try
                 {
-                    Log.Info($"[update] download attempt {attempt}: {ex.Message}");
-                    Set($"下载中断，正在重试（{attempt + 1}/3）…");
-                    await Task.Delay(2000);
+                    await DownloadAsync(rel, url, name, zip, giveUpIfSlow: !last);
+                    if (rel.Sha256 is not null)
+                    {
+                        Set("正在校验…");
+                        var got = await Task.Run(() => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(zip))).ToLowerInvariant());
+                        if (got != rel.Sha256) throw new InvalidDataException("安装包校验不通过");
+                    }
+                    break;
+                }
+                // s runs one past the end: the last source gets a second try, then the error stands.
+                catch (Exception ex) when (s < sources.Count && ex is HttpRequestException or IOException or OperationCanceledException or TooSlowException or InvalidDataException)
+                {
+                    Log.Info($"[update] {name}: {ex.Message}");
+                    if (s + 1 < sources.Count) Set(ex is TooSlowException ? $"{name} 太慢，换{sources[s + 1].Name}…" : $"{name} 下载失败，换{sources[s + 1].Name}…");
+                    else Set("下载中断，正在重试…");
+                    await Task.Delay(1000);
                 }
             }
             Set("正在解压…");
@@ -146,17 +176,23 @@ public static class Updater
         {
             Log.Error("update", ex);
             Set(ex is OperationCanceledException or HttpRequestException
-                ? "更新失败：连不上 GitHub 或下载太慢（已重试 3 次）。可以稍后再试，或到 Release 页面手动下载 zip。"
+                ? "更新失败：所有线路都连不上或太慢。可以稍后再试，或到 Release 页面手动下载 zip。"
                 : "更新失败：" + ex.Message);
         }
         finally { Busy = false; }
     }
 
-    private static async Task DownloadAsync(Release rel, string zip, int attempt)
+    private sealed class TooSlowException : Exception { public TooSlowException() : base("too slow") { } }
+
+    /// <summary>
+    /// One download. With <paramref name="giveUpIfSlow"/>, a source that connects too slowly
+    /// (15 s) or would clearly take over a minute (judged after 8 s) is abandoned.
+    /// </summary>
+    private static async Task DownloadAsync(Release rel, string url, string name, string zip, bool giveUpIfSlow)
     {
         // Cancelled only when no bytes arrive for `Stall` (connecting included).
-        using var stall = new System.Threading.CancellationTokenSource(Stall);
-        using var resp = await Download.GetAsync(rel.ZipUrl, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+        using var stall = new System.Threading.CancellationTokenSource(giveUpIfSlow ? TimeSpan.FromSeconds(15) : Stall);
+        using var resp = await Download.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, stall.Token);
         resp.EnsureSuccessStatusCode();
         long total = resp.Content.Headers.ContentLength ?? rel.Size;
         await using var src = await resp.Content.ReadAsStreamAsync(stall.Token);
@@ -170,13 +206,15 @@ public static class Updater
             stall.CancelAfter(Stall);
             await dst.WriteAsync(buf.AsMemory(0, n));
             done += n;
+            double secs = Math.Max(0.5, sw.Elapsed.TotalSeconds);
+            if (giveUpIfSlow && secs > 8 && total > 0 && (total - done) / (done / secs) > 60) throw new TooSlowException();
             int pct = total > 0 ? (int)(done * 100 / total) : 0;
             if (pct != lastPct && pct % 5 == 0)
             {
                 lastPct = pct;
-                double kbs = done / 1024.0 / Math.Max(0.5, sw.Elapsed.TotalSeconds);
+                double kbs = done / 1024.0 / secs;
                 var speed = kbs >= 1024 ? $"{kbs / 1024:0.0} MB/s" : $"{kbs:0} KB/s";
-                Set($"正在下载 {rel.Version}… {pct}%（{speed}）" + (attempt > 1 ? $" 第 {attempt} 次" : ""));
+                Set($"正在下载 {rel.Version}… {pct}%（{speed} · {name}）");
             }
         }
         if (total > 0 && done < total) throw new IOException($"只下载到 {done * 100 / total}%");

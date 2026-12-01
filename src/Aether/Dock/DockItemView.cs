@@ -71,6 +71,46 @@ public sealed class DockItemView : Grid
         };
         _dot.SetResourceReference(Shape.FillProperty, "AccentBrush");
         Children.Add(_dot);
+
+        // Unread badge: lives in a box the size of the icon and shares its scale, so it stays on
+        // the icon's corner while it magnifies.
+        _badgeText = new TextBlock
+        {
+            Foreground = Brushes.White, FontSize = 10, FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, -1, 0, 0),
+        };
+        _badge = new Border
+        {
+            MinWidth = 10, Height = 10, CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.FromRgb(0xFF, 0x3B, 0x30)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -3, -3, 0), Child = _badgeText,
+        };
+        var badgeBox = new Grid
+        {
+            Width = size, Height = size, IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 5, 0, 0), RenderTransformOrigin = new Point(0.5, 1), RenderTransform = _scale,
+            Visibility = Visibility.Collapsed, Children = { _badge },
+        };
+        _badgeBox = badgeBox;
+        Children.Add(badgeBox);
+    }
+
+    private readonly Grid _badgeBox;
+    private readonly Border _badge;
+    private readonly TextBlock _badgeText;
+
+    /// <summary>0 = none; 1 = red dot; more = dot with the number (e.g. two WeChat accounts).</summary>
+    public void SetBadge(int count)
+    {
+        _badgeBox.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _badgeText.Text = count > 1 ? Math.Min(count, 99).ToString() : "";
+        _badge.Height = count > 1 ? 16 : 10;
+        _badge.MinWidth = count > 1 ? 16 : 10;
+        _badge.Padding = new Thickness(count > 1 ? 4 : 0, 0, count > 1 ? 4 : 0, 0);
     }
 
     // ---- reflection: a flipped, fading copy under the icon; grows downward with the magnify ----

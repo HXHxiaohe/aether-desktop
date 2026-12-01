@@ -86,8 +86,10 @@ public sealed class DockWindow : Window
         TaskWindows.Changed += OnWindowsChanged;
         TaskWindows.ForegroundChanged += OnWindowsChanged;
         AppCatalog.Changed += OnCatalogChanged;
+        Aether.Island.AttentionService.Changed += OnAttention;
         Closed += (_, _) =>
         {
+            Aether.Island.AttentionService.Changed -= OnAttention;
             _poll.Stop();
             ThemeService.Changed -= OnTheme;
             TaskWindows.Changed -= OnWindowsChanged;
@@ -127,6 +129,7 @@ public sealed class DockWindow : Window
 
     private void OnGameMode(bool on) => _poll.Interval = TimeSpan.FromMilliseconds(on ? 1000 : 160);
     private void OnWindowsChanged() => Dispatcher.BeginInvoke(UpdateRunning, DispatcherPriority.Background);
+    private void OnAttention(Aether.Island.Attention? _) => Dispatcher.BeginInvoke(UpdateRunning, DispatcherPriority.Background);
     private void OnCatalogChanged() => Dispatcher.BeginInvoke(Rebuild, DispatcherPriority.Background);
 
     /// <summary>
@@ -373,11 +376,18 @@ public sealed class DockWindow : Window
         var fg = TaskWindows.Foreground;
         var claimed = new HashSet<IntPtr>();
 
+        // Apps asking for attention (their taskbar button would flash: WeChat, QQ…), by exe.
+        var unread = Aether.Island.AttentionService.Current.Select(a => a.ExePath).ToList();
+
         foreach (var (app, view) in _pinViews)
         {
             var wins = WindowsFor(app);
             foreach (var w in wins) claimed.Add(w.Hwnd);
             view.SetRunning(wins.Count == 0 ? 0 : wins.Any(w => w.Hwnd == fg) ? 2 : 1);
+            var dir = app.Target is null ? null : OwnInstallDir(app.Target);
+            view.SetBadge(unread.Count(e =>
+                AppCatalog.Same(e, app.Target) || wins.Any(w => AppCatalog.Same(w.ExePath, e)) ||
+                (dir is not null && AppCatalog.Same(System.IO.Path.GetDirectoryName(e), dir))));
         }
 
         var groups = D.ShowRunning
@@ -410,6 +420,7 @@ public sealed class DockWindow : Window
             var list = g.ToList();
             view.Label = list.Count == 1 ? list[0].Title : $"{FriendlyName(list[0])}（{list.Count} 个窗口）";
             view.SetRunning(list.Any(w => w.Hwnd == fg) ? 2 : 1);
+            view.SetBadge(unread.Count(e => list.Any(w => AppCatalog.Same(w.ExePath, e))));
         }
         bool any = _runPanel.Children.Count > 0;
         if (_runSep is not null) _runSep.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
